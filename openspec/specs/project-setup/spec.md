@@ -23,11 +23,15 @@ The system SHALL let the user add a project by choosing a folder, exactly one ex
 - **THEN** the project is not saved and the window says what is missing
 
 ### Requirement: Hidden files are selectable
-The system SHALL list the files at the top level of the chosen folder, including names starting with a dot, and SHALL let the user choose files from other locations.
+The system SHALL list the files at the top level of the chosen folder, including names starting with a dot, and SHALL let the user choose files from other locations. The user SHALL be able to search the list by name, ignoring upper and lower case. Files marked as base or variant SHALL stay visible during a search.
 
 #### Scenario: Dotfiles listed
 - **WHEN** the user chooses a folder containing `.env` and `.env.dev`
 - **THEN** both files are listed without changing any macOS setting
+
+#### Scenario: Search the list
+- **WHEN** `.env` is marked as base and the user searches for `CONFIG`
+- **THEN** only `.env` and the files with `config` in their name are shown
 
 #### Scenario: File in another folder
 - **WHEN** the user chooses a file outside the top level of the project folder

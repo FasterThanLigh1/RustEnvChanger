@@ -153,6 +153,7 @@ impl Render for TextField {
             .overflow_hidden()
             .child(self.text.clone())
             .when(focused, |d| d.child(div().w(px(1.)).h(px(16.)).bg(rgb(0xffffff))))
+            .when(self.text.is_empty(), |d| d.child(div().text_color(rgb(0xa8a8a8)).child(self.label)))
             .child(
                 canvas(
                     |_, _, _| (),

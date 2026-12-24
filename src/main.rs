@@ -41,6 +41,7 @@ struct Form {
     editing: Option<u64>,
     folder: PathBuf,
     name: Entity<TextField>,
+    search: Entity<TextField>,
     files: Vec<PathBuf>,
     base: Option<PathBuf>,
     variants: Vec<PathBuf>,
@@ -223,7 +224,9 @@ fn window_bounds(cx: &App) -> Bounds<Pixels> {
 }
 
 impl Form {
-    fn new(folder: PathBuf, project: Option<&Project>, cx: &mut App) -> Self {
+    fn new(folder: PathBuf, project: Option<&Project>, cx: &mut Context<Main>) -> Self {
+        let search = cx.new(|cx| TextField::new("Search files", String::new(), cx));
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let name = project.map_or_else(|| store::file_name(&folder), |p| p.name.clone());
         let (mut files, error) = match store::list_files(&folder) {
             Ok(files) => (files, None),
@@ -241,10 +244,22 @@ impl Form {
             name: cx.new(|cx| TextField::new("Project name", name, cx)),
             base: project.map(|p| p.base.clone()),
             variants: project.map_or_else(Vec::new, |p| p.variants.clone()),
+            search,
             folder,
             files,
             error,
         }
+    }
+
+    /// Marked files always match, so a search never hides what will be saved.
+    fn matches(&self, file: &Path, search: &str) -> bool {
+        self.base.as_deref() == Some(file)
+            || self.variants.iter().any(|v| v == file)
+            || contains_ignoring_case(&self.shown_name(file), search.trim())
+    }
+
+    fn shown_name(&self, file: &Path) -> String {
+        file.strip_prefix(&self.folder).unwrap_or(file).display().to_string()
     }
 
     fn toggle_base(&mut self, file: &Path) {
@@ -371,7 +386,13 @@ impl Main {
             "w" if key.modifiers.secondary(cx) => window.remove_window(),
             "q" if key.modifiers.secondary(cx) => cx.quit(),
             "escape" => {
-                self.form = None;
+                // Leave a search first, so Escape there does not throw away the form.
+                match &self.form {
+                    Some(form) if !form.search.read(cx).text.is_empty() => {
+                        form.search.update(cx, |search, _| search.text.clear())
+                    }
+                    _ => self.form = None,
+                }
                 cx.notify();
             }
             _ => return,
@@ -425,7 +446,7 @@ impl Main {
     }
 
     fn render_file(&self, form: &Form, i: usize, file: &Path, cx: &mut Context<Self>) -> AnyElement {
-        let name = file.strip_prefix(&form.folder).unwrap_or(file).display().to_string();
+        let name = form.shown_name(file);
         let is_base = form.base.as_deref() == Some(file);
         let is_variant = form.variants.iter().any(|v| v == file);
         let fixed_base = form.editing.is_some();
@@ -469,7 +490,13 @@ impl Main {
                         The base file’s current contents become the original.";
             items.push(muted("note", note).into_any_element());
         }
-        items.extend(form.files.iter().enumerate().map(|(i, file)| self.render_file(form, i, file, cx)));
+        items.push(form.search.clone().into_any_element());
+        let search = form.search.read(cx).text.clone();
+        let mut files = form.files.iter().enumerate().filter(|(_, file)| form.matches(file, &search)).peekable();
+        if files.peek().is_none() {
+            items.push(muted("no-files", "No files found.").into_any_element());
+        }
+        items.extend(files.map(|(i, file)| self.render_file(form, i, file, cx)));
         items.push(
             div()
                 .flex()
@@ -570,4 +597,21 @@ fn toggle(
     button(id, label, on_click)
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .when(on, |b| b.bg(rgb(0x2f6fe0)))
+}
+
+fn contains_ignoring_case(text: &str, search: &str) -> bool {
+    text.to_lowercase().contains(&search.to_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contains_ignoring_case;
+
+    #[test]
+    fn search_ignores_case() {
+        assert!(contains_ignoring_case("Web.Config", "config"));
+        assert!(contains_ignoring_case(".env.dev", "ENV"));
+        assert!(contains_ignoring_case("readme", ""));
+        assert!(!contains_ignoring_case("readme", "config"));
+    }
 }
