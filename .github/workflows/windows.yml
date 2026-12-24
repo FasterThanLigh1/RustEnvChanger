@@ -5,10 +5,15 @@ on:
     branches: ['**']
 permissions:
   contents: read
+env:
+  CARGO_TERM_COLOR: never
 jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      matrix:
+        command: [test, build --release]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -16,11 +21,11 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: windows-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
+          key: windows-${{ matrix.command }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml') }}
       - run: rustup update stable && rustup default stable
-      - run: cargo test --locked
-      - run: cargo build --release --locked
+      - run: cargo ${{ matrix.command }} --locked
       - uses: actions/upload-artifact@v4
+        if: matrix.command != 'test'
         with:
           name: EnvChanger.exe
           path: target/release/envchanger.exe

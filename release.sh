@@ -1,5 +1,5 @@
 #!/bin/sh
-# ./release.sh v1.0.1   tests, builds, tags and publishes a GitHub release.
+# ./release.sh v1.0.1   tests, builds for Mac and Windows, tags and publishes a GitHub release.
 set -eu
 cd "$(dirname "$0")"
 stop() { echo "error: $*" >&2; exit 1; }
@@ -27,10 +27,29 @@ mv EnvChanger.dmg "$dmg"
 git add Cargo.toml Cargo.lock
 git diff --cached --quiet || git commit --quiet -m "Release $tag"
 trap - EXIT
-git tag -a "$tag" -m "EnvChanger $tag"
-git push --atomic origin main "$tag" ||
-  stop "committed and tagged here, but not pushed. Finish with: git push --atomic origin main $tag && gh release create $tag $dmg --verify-tag --generate-notes"
 
-notes='**Install:** open the `.dmg` and drag EnvChanger to Applications. The app is not notarized by Apple, so macOS blocks it the first time. To allow it, go to **System Settings > Privacy & Security** and click **Open Anyway**.'
-gh release create "$tag" "$dmg" --verify-tag --title "EnvChanger $tag" --notes "$notes" --generate-notes ||
-  stop "$tag is pushed but not published. Finish with: gh release create $tag $dmg --verify-tag --generate-notes"
+# Nothing is tagged until the Windows build works too. After a failure, fix it and run this again.
+git push origin main
+commit=$(git rev-parse HEAD)
+echo "Waiting for GitHub to build the Windows version. This can take 20 minutes."
+run=
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  run=$(gh run list --workflow windows.yml --branch main --commit "$commit" --limit 1 --json databaseId --jq '.[].databaseId')
+  [ -z "$run" ] || break
+  sleep 5
+done
+[ -n "$run" ] || stop "GitHub did not start the Windows build"
+gh run watch "$run" --interval 20 --exit-status >/dev/null || stop "the Windows build failed: gh run view $run --log-failed"
+exe="target/EnvChanger-$tag.exe"
+rm -rf target/windows
+gh run download "$run" --name EnvChanger.exe --dir target/windows
+mv target/windows/envchanger.exe "$exe"
+
+git tag -a "$tag" -m "EnvChanger $tag"
+git push origin "$tag"
+
+notes='**Mac:** open the `.dmg` and drag EnvChanger to Applications. macOS blocks it the first time because it is not notarized by Apple. To allow it, go to **System Settings > Privacy & Security** and click **Open Anyway**.
+
+**Windows:** download the `.exe`, put it where you want to keep it, and open it. If Windows says it protected your PC, click **More info > Run anyway**. The icon appears near the clock, or behind the **^** arrow.'
+gh release create "$tag" "$dmg" "$exe" --verify-tag --title "EnvChanger $tag" --notes "$notes" --generate-notes ||
+  stop "$tag is pushed but not published. Finish with: gh release create $tag $dmg $exe --verify-tag --generate-notes"

@@ -16,8 +16,12 @@ pub enum Action {
 }
 
 pub fn create() -> TrayIcon {
-    TrayIconBuilder::new()
-        .with_icon_templated(icon())
+    let builder = TrayIconBuilder::new();
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_icon_templated(icon());
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.with_icon(icon());
+    builder
         .build()
         .expect("the system could not create the icon")
 }
