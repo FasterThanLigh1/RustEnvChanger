@@ -20,13 +20,15 @@ kind=$1
 shift
 app=EnvChanger.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp app.icns "$app/Contents/Resources/"
 lipo -create "$@" -output "$app/Contents/MacOS/EnvChanger"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleExecutable</key><string>EnvChanger</string>
+  <key>CFBundleIconFile</key><string>app</string>
   <key>CFBundleIdentifier</key><string>local.envchanger</string>
   <key>CFBundleName</key><string>EnvChanger</string>
   <key>CFBundlePackageType</key><string>APPL</string>
