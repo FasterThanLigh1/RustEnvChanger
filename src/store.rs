@@ -2,9 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
+    fs::{self, File, TryLockError},
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -53,14 +52,26 @@ pub enum Outcome {
     Ask(Edits),
 }
 
+/// Lets only one running app use the saved setup, for as long as the returned file stays open.
+pub fn lock(dir: &Path) -> Result<File> {
+    create_private_dir(dir)?;
+    let path = dir.join("lock");
+    let file = File::create(&path).map_err(|e| failed("open", &path, e))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::Error(e)) => Err(failed("lock", &path, e)),
+        Err(TryLockError::WouldBlock) => Err(if cfg!(windows) {
+            "EnvChanger is already running. Look for its icon near the clock, or behind the ^ arrow."
+        } else {
+            "EnvChanger is already running. Look for its icon in the menu bar."
+        }
+        .into()),
+    }
+}
+
 impl Store {
     pub fn open(dir: PathBuf) -> Result<Self> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .and_then(|()| fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)))
-            .map_err(|e| failed("open", &dir, e))?;
+        create_private_dir(&dir)?;
         let file = dir.join("projects.json");
         let data = match read_if_exists(&file)? {
             Some(bytes) => serde_json::from_slice(&bytes)
@@ -94,7 +105,7 @@ impl Store {
         data.projects.push(Project {
             id,
             name: valid_name(name)?,
-            folder: fs::canonicalize(folder).map_err(|e| failed("open", folder, e))?,
+            folder: dunce::canonicalize(folder).map_err(|e| failed("open", folder, e))?,
             variants: valid_variants(&base, variants, &[])?,
             base,
             active: None,
@@ -102,11 +113,7 @@ impl Store {
 
         let base = &data.projects[data.projects.len() - 1].base;
         let copies = self.dir.join(id.to_string());
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&copies)
-            .map_err(|e| failed("create", &copies, e))?;
+        create_private_dir(&copies)?;
         replace(&copies.join("original"), &read(base)?)?;
         self.commit(data)
     }
@@ -268,8 +275,19 @@ fn valid_variants(base: &Path, variants: &[PathBuf], known: &[PathBuf]) -> Resul
     Ok(valid)
 }
 
+/// On Windows, the folder is inside the user's local app data, which is already private.
+fn create_private_dir(dir: &Path) -> Result<()> {
+    let created = fs::create_dir_all(dir);
+    #[cfg(unix)]
+    let created = created.and_then(|()| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+    });
+    created.map_err(|e| failed("open", dir, e))
+}
+
 fn existing_file(path: &Path) -> Result<PathBuf> {
-    let path = fs::canonicalize(path).map_err(|e| failed("open", path, e))?;
+    let path = dunce::canonicalize(path).map_err(|e| failed("open", path, e))?;
     if path.is_file() { Ok(path) } else { Err(format!("{} is not a file.", path.display())) }
 }
 
@@ -312,7 +330,7 @@ fn write(path: &Path, bytes: &[u8], expected: Option<&Option<Vec<u8>>>) -> Resul
     #[cfg(test)]
     tests::interrupt_if_requested(path);
     let write = || -> io::Result<()> {
-        let path = fs::canonicalize(path).unwrap_or_else(|_| path.into());
+        let path = dunce::canonicalize(path).unwrap_or_else(|_| path.into());
         let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         if let Ok(meta) = fs::metadata(&path) {
@@ -336,7 +354,11 @@ fn write(path: &Path, bytes: &[u8], expected: Option<&Option<Vec<u8>>>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, os::unix::fs::symlink, panic};
+    #[cfg(unix)]
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as symlink;
+    use std::{cell::RefCell, panic};
     use tempfile::TempDir;
 
     type Interrupt = (PathBuf, fn(&Path));
@@ -359,7 +381,7 @@ mod tests {
         /// `.env` holds "orig", `.env.dev` holds "dev", `.env.prod` holds "prod".
         fn new() -> Self {
             let tmp = TempDir::new().unwrap();
-            let root = fs::canonicalize(tmp.path()).unwrap();
+            let root = dunce::canonicalize(tmp.path()).unwrap();
             fs::create_dir(root.join("app")).unwrap();
             for (file, text) in [(".env", "orig"), (".env.dev", "dev"), (".env.prod", "prod")] {
                 fs::write(root.join("app").join(file), text).unwrap();
@@ -417,11 +439,44 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
+    #[cfg(unix)]
     fn chmod(path: &Path, mode: u32) {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    /// Windows only knows read-only files.
+    #[cfg(windows)]
+    fn chmod(path: &Path, mode: u32) {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        permissions.set_readonly(mode & 0o200 == 0);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    #[test]
+    fn only_one_copy_can_run() {
+        let env = Env::new();
+        let first = lock(&env.root).unwrap();
+        assert!(lock(&env.root).unwrap_err().contains("already running"));
+        drop(first);
+        lock(&env.root).unwrap();
+    }
+
+    /// Windows refuses to replace a file that another program holds open without sharing it.
+    #[cfg(windows)]
+    #[test]
+    fn a_base_file_in_use_is_left_alone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let mut env = Env::new();
+        let open = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(env.path(".env")).unwrap();
+        assert!(env.try_switch(".env.dev", None).is_err());
+        assert_eq!((env.get(".env"), env.active()), ("orig".into(), "Original".into()));
+        drop(open);
+        env.switch(".env.dev");
+        assert_eq!(env.get(".env"), "dev");
     }
 
     #[test]
@@ -431,6 +486,7 @@ mod tests {
         chmod(&file, 0o640);
         replace(&file, b"\xff\0\r\n").unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"\xff\0\r\n");
+        #[cfg(unix)]
         assert_eq!(mode(&file), 0o640);
         chmod(&file, 0o440);
         assert!(replace(&file, b"x").is_err());
@@ -445,8 +501,11 @@ mod tests {
         env.reopen();
         assert_eq!(env.active(), ".env.dev");
         assert_eq!(env.store.last_switched().unwrap().id, 0);
+        #[cfg(unix)]
         let data = env.root.join("data");
+        #[cfg(unix)]
         assert_eq!((mode(&data), mode(&data.join("0"))), (0o700, 0o700));
+        #[cfg(unix)]
         for file in ["projects.json", "0/original", "0/applied"] {
             assert_eq!(mode(&data.join(file)), 0o600);
         }
@@ -481,6 +540,7 @@ mod tests {
         assert_eq!((env.get("config.xml"), env.get(".env")), ("<b/>".into(), "orig".into()));
     }
 
+    #[cfg(unix)] // Windows has no read-only folders.
     #[test]
     fn add_fails_if_original_cannot_be_saved() {
         let mut env = Env::new();

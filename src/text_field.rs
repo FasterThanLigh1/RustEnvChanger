@@ -34,9 +34,9 @@ impl TextField {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         match key.key.as_str() {
-            "backspace" if key.modifiers.platform => self.text.clear(),
+            "backspace" if key.modifiers.secondary(cx) => self.text.clear(),
             "backspace" => _ = self.text.pop(),
-            "v" if key.modifiers.platform => {
+            "v" if key.modifiers.secondary(cx) => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                     self.replace_text_in_range(None, &text, window, cx);
                 }

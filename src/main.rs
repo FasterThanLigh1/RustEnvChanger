@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod store;
 mod text_field;
 mod tray;
@@ -5,10 +7,11 @@ mod tray;
 use futures::StreamExt;
 use gpui::{
     ActivationPolicy, AnyElement, App, AsyncApp, Bounds, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent,
-    PathPromptOptions, PromptButton, PromptLevel, Role, SharedString, TitlebarOptions, Toggled, Window, WindowBounds,
-    WindowHandle, WindowOptions, div, prelude::*, px, rgb, size,
+    PathPromptOptions, Pixels, PromptButton, PromptLevel, QuitMode, Role, SharedString, TitlebarOptions, Toggled, Window, WindowBounds,
+    WindowHandle, WindowOptions, div, point, prelude::*, px, rgb, size,
 };
 use std::{
+    fs::File,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -23,6 +26,8 @@ struct Model {
     window: Option<WindowHandle<Main>>,
     /// A question is open. Other switches are ignored until it is answered.
     asking: bool,
+    /// Keeps a second copy of the app away from the saved setup.
+    _lock: Option<File>,
 }
 
 struct Main {
@@ -58,15 +63,27 @@ fn main() {
 
 fn start(cx: &mut App) -> Entity<Model> {
     cx.set_activation_policy(ActivationPolicy::Accessory);
-    let store = dirs::data_dir()
-        .ok_or_else(|| "Could not find your Application Support folder.".to_string())
-        .and_then(|dir| Store::open(dir.join("EnvChanger")));
+    let opened = dirs::data_local_dir()
+        .ok_or_else(|| "Could not find your app data folder.".to_string())
+        .map(|dir| dir.join("EnvChanger"))
+        .and_then(|dir| Ok((store::lock(&dir)?, Store::open(dir)?)));
+    let (store, lock) = match opened {
+        Ok((lock, store)) => (Ok(store), Some(lock)),
+        Err(error) => (Err(error), None),
+    };
     let needs_window = store.as_ref().map_or(true, |s| s.projects().is_empty());
-    let model = cx.new(|_| Model { store, window: None, asking: false });
+    let usable = store.is_ok();
+    let model = cx.new(|_| Model { store, window: None, asking: false, _lock: lock });
 
-    let tray = tray::create();
-    tray::refresh(&tray, model.read(cx).store.as_ref().ok());
-    cx.observe(&model, move |model, cx| tray::refresh(&tray, model.read(cx).store.as_ref().ok())).detach();
+    if usable {
+        cx.set_quit_mode(QuitMode::Explicit);
+        let tray = tray::create();
+        tray::refresh(&tray, model.read(cx).store.as_ref().ok());
+        cx.observe(&model, move |model, cx| tray::refresh(&tray, model.read(cx).store.as_ref().ok())).detach();
+    } else {
+        // Only the error window is shown.
+        cx.set_quit_mode(QuitMode::LastWindowClosed);
+    }
 
     let (sender, mut events) = futures::channel::mpsc::unbounded();
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| _ = sender.unbounded_send(event))));
@@ -98,7 +115,7 @@ async fn switch(model: &Entity<Model>, id: u64, target: Option<&Path>, cx: &mut 
     let mut answer: Option<(Choice, store::Edits)> = None;
     loop {
         let result: store::Result<(Outcome, String)> = model.update(cx, |model, cx| {
-            // Always redraw the menu, because macOS has already moved the checkmark.
+            // Always redraw the menu, because the system has already moved the checkmark.
             cx.notify();
             if model.asking {
                 return Ok((Outcome::Done, String::new()));
@@ -167,8 +184,8 @@ async fn show_window(model: &Entity<Model>, cx: &mut AsyncApp) -> Option<WindowH
     let task = cx.update(|cx| {
         let model = model.clone();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(560.), px(560.)), cx))),
-            window_min_size: Some(size(px(420.), px(320.))),
+            window_bounds: Some(WindowBounds::Windowed(window_bounds(cx))),
+            window_min_size: Some(size(px(400.), px(320.))),
             titlebar: Some(TitlebarOptions { title: Some("EnvChanger".into()), ..Default::default() }),
             ..Default::default()
         };
@@ -191,6 +208,17 @@ async fn show_window(model: &Entity<Model>, cx: &mut AsyncApp) -> Option<WindowH
             None
         }
     }
+}
+
+/// Next to the notification area on Windows, else in the middle of the screen.
+fn window_bounds(cx: &App) -> Bounds<Pixels> {
+    if cfg!(windows)
+        && let Some(display) = cx.primary_display()
+    {
+        let (area, size, margin) = (display.visible_bounds(), size(px(440.), px(480.)), px(12.));
+        return Bounds::new(point(area.right() - size.width - margin, area.bottom() - size.height - margin), size);
+    }
+    Bounds::centered(None, size(px(560.), px(560.)), cx)
 }
 
 impl Form {
@@ -339,8 +367,8 @@ impl Main {
         match key.key.as_str() {
             "tab" if key.modifiers.shift => window.focus_prev(cx),
             "tab" => window.focus_next(cx),
-            "w" if key.modifiers.platform => window.remove_window(),
-            "q" if key.modifiers.platform => cx.quit(),
+            "w" if key.modifiers.secondary(cx) => window.remove_window(),
+            "q" if key.modifiers.secondary(cx) => cx.quit(),
             "escape" => {
                 self.form = None;
                 cx.notify();
@@ -388,7 +416,7 @@ impl Main {
         };
         let mut items: Vec<_> = projects.iter().map(|p| self.render_project(p, cx)).collect();
         if items.is_empty() {
-            items.push(muted("empty", "Add a project, then switch its files from the menu bar.").into_any_element());
+            items.push(muted("empty", if cfg!(windows) { "Add a project, then switch its files from the icon near the clock." } else { "Add a project, then switch its files from the menu bar." }).into_any_element());
         }
         let add = button("add", "Add Project…", cx.listener(|this, _, _, cx| this.choose_folder(cx)));
         items.push(div().flex().child(add).into_any_element());
@@ -447,7 +475,7 @@ impl Main {
                 .items_center()
                 .gap_2()
                 .child(button("other", "Choose Other File…", cx.listener(|this, _, _, cx| this.choose_files(cx))))
-                .child(muted("hint", "Cmd+Shift+. shows hidden files there."))
+                .when(cfg!(target_os = "macos"), |row| row.child(muted("hint", "Cmd+Shift+. shows hidden files there.")))
                 .into_any_element(),
         );
         items.extend(form.error.clone().map(alert));

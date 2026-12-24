@@ -18,12 +18,11 @@ pub enum Action {
 pub fn create() -> TrayIcon {
     TrayIconBuilder::new()
         .with_icon_templated(icon())
-        .with_tooltip("EnvChanger")
         .build()
-        .expect("macOS could not create the menu bar item")
+        .expect("the system could not create the icon")
 }
 
-/// Rebuilds everything: macOS moves checkmarks on click, even if the switch is then cancelled.
+/// Rebuilds everything: the system moves checkmarks on click, even if the switch is then cancelled.
 pub fn refresh(tray: &TrayIcon, store: Option<&Store>) {
     let projects = store.map_or(&[][..], |s| s.projects());
     let menu = Menu::new();
@@ -38,7 +37,11 @@ pub fn refresh(tray: &TrayIcon, store: Option<&Store>) {
     add(&MenuItem::with_id("manage", "Manage Projects…", true, None));
     add(&MenuItem::with_id("quit", "Quit EnvChanger", true, None));
     tray.set_menu(Some(Box::new(menu)));
-    tray.set_title(store.and_then(|s| s.last_switched()).map(|p| shorten(&active_label(p))));
+    let last = store.and_then(|s| s.last_switched());
+    // Windows shows no title, so there the tooltip is the only place for this.
+    tray.set_title(last.map(|p| shorten(&active_label(p), 12)));
+    let tooltip = last.map_or("EnvChanger".into(), |p| format!("{}: {}", p.name, active_label(p)));
+    _ = tray.set_tooltip(Some(shorten(&tooltip, 60)));
 }
 
 /// Menu id, text and whether it is active. The id holds the path, not a position, so a menu that
@@ -66,12 +69,13 @@ fn escape(text: &str) -> String {
     text.replace('&', "&&")
 }
 
-/// macOS hides wide items when the menu bar is full.
-fn shorten(text: &str) -> String {
-    if text.chars().count() <= 12 { text.into() } else { text.chars().take(11).chain(['…']).collect() }
+/// macOS hides wide items when the menu bar is full, and Windows cuts off long tooltips.
+fn shorten(text: &str, max: usize) -> String {
+    if text.chars().count() <= max { text.into() } else { text.chars().take(max - 1).chain(['…']).collect() }
 }
 
 /// Two arrows pointing opposite ways, drawn for Retina. macOS colours it to match the menu bar.
+/// Windows does not, so there it needs a background to be visible on any taskbar.
 fn icon() -> Icon {
     const SIZE: i32 = 36;
     let mut rgba = Vec::new();
@@ -83,7 +87,12 @@ fn icon() -> Icon {
                 shaft || head
             };
             let on = arrow(x, y - 11) || arrow(SIZE - 1 - x, y - 24);
-            rgba.extend([0, 0, 0, if on { 255 } else { 0 }]);
+            rgba.extend(match (cfg!(windows), on) {
+                (true, true) => [255, 255, 255, 255],
+                (true, false) => [47, 111, 224, 255],
+                (false, true) => [0, 0, 0, 255],
+                (false, false) => [0, 0, 0, 0],
+            });
         }
     }
     Icon::from_rgba_with_scale(rgba, SIZE as u32, SIZE as u32, 2.0).expect("the size matches the pixels")
@@ -114,7 +123,7 @@ mod tests {
 
     #[test]
     fn long_labels_are_shortened() {
-        assert_eq!(shorten(".env.dev"), ".env.dev");
-        assert_eq!(shorten(".env.production"), ".env.produc…");
+        assert_eq!(shorten(".env.dev", 12), ".env.dev");
+        assert_eq!(shorten(".env.production", 12), ".env.produc…");
     }
 }

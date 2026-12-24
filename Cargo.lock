@@ -1080,6 +1080,8 @@ name = "envchanger"
 version = "1.0.0"
 dependencies = [
  "dirs 7.0.0",
+ "dunce",
+ "embed-resource",
  "futures",
  "gpui",
  "gpui_platform",
