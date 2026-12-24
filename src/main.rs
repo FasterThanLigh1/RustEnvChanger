@@ -215,8 +215,9 @@ fn window_bounds(cx: &App) -> Bounds<Pixels> {
     if cfg!(windows)
         && let Some(display) = cx.primary_display()
     {
-        let (area, size, margin) = (display.visible_bounds(), size(px(440.), px(480.)), px(12.));
-        return Bounds::new(point(area.right() - size.width - margin, area.bottom() - size.height - margin), size);
+        let (area, size) = (display.visible_bounds(), size(px(440.), px(480.)));
+        // The size leaves out the title bar, so the bottom gap has to cover it.
+        return Bounds::new(point(area.right() - size.width - px(12.), area.bottom() - size.height - px(44.)), size);
     }
     Bounds::centered(None, size(px(560.), px(560.)), cx)
 }
